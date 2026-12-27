@@ -1,0 +1,14 @@
+description: Restart a Linux service on a host or group with Ansible
+phrases:
+  - restart {{service}} on {{host}}
+variables:
+  service:
+    choices: [nginx, postgresql, docker]
+  host:
+    description: Inventory host or group
+  inventory:
+    default: hosts.ini
+steps:
+  - action: ansible
+    program: ansible
+    args: ["{{host}}", -i, "{{inventory}}", -b, -m, service, -a, "name={{service}} state=restarted"]

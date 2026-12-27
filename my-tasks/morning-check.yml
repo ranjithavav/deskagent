@@ -1,0 +1,11 @@
+description: Open the dashboard and set a follow-up reminder
+phrases: [start my day, morning check]
+variables:
+  dashboard:
+    default: https://example.com
+steps:
+  - action: open
+    target: "{{dashboard}}"
+  - action: reminder
+    title: Review the backup report
+    when: in 30 minutes

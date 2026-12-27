@@ -1,0 +1,16 @@
+description: Run an Ansible playbook for real
+phrases:
+  - apply playbook {{playbook}} on {{env}}
+variables:
+  playbook:
+    default: site
+    pattern: "[A-Za-z0-9_-]+"
+  env:
+    description: Inventory host or group
+    choices: [staging, production]
+  inventory:
+    default: hosts.ini
+steps:
+  - action: ansible
+    program: ansible-playbook
+    args: ["{{playbook}}.yml", -i, "{{inventory}}", -l, "{{env}}"]

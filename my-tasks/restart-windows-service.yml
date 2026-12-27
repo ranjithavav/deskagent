@@ -1,0 +1,12 @@
+description: Restart a Windows service and show its status (needs an administrator terminal)
+phrases:
+  - restart windows service {{service}}
+variables:
+  service:
+    description: Service name
+    # choices: [Spooler, W32Time]     # list your services here for reliable voice input
+steps:
+  - action: powershell
+    command: Restart-Service -Name "{{service}}" -ErrorAction Stop
+  - action: powershell
+    command: Get-Service -Name "{{service}}"

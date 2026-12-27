@@ -1,0 +1,13 @@
+description: Check that Ansible can reach a host or group
+phrases:
+  - ping {{host}}
+  - ping {{host}} with ansible
+variables:
+  host:
+    default: all
+  inventory:
+    default: hosts.ini
+steps:
+  - action: ansible
+    program: ansible
+    args: ["{{host}}", -i, "{{inventory}}", -m, ping]

@@ -1,18 +1,17 @@
 # DeskAgent
 
-Type or speak an instruction. Claude turns it into PowerShell, Ansible or shell commands, reminders, to-dos or calendar events, and you approve each command before it runs.
+Runs predefined tasks when you type or say a phrase. There is no AI agent, account or API key: an instruction either matches a phrase you defined, or nothing runs. After setup it works without internet.
 
-## Set up
+## Set up (once, while online)
 
-Put all the files in one folder. You need Python 3.10 or later and a Claude API key from https://platform.claude.com. API use is billed separately from a Claude subscription.
+You need Python 3.10 or later. Keep all the files in one folder.
 
 **Windows (PowerShell)**
 
 ```powershell
 python -m venv .venv
 .venv\Scripts\Activate.ps1
-pip install -r requirements.txt -r requirements-voice.txt
-$env:ANTHROPIC_API_KEY = "your-key"
+pip install -r requirements.txt
 python agent.py
 ```
 
@@ -20,76 +19,50 @@ python agent.py
 
 ```bash
 python3 -m venv .venv && source .venv/bin/activate
-pip install -r requirements.txt -r requirements-voice.txt
-export ANTHROPIC_API_KEY="your-key"
+pip install -r requirements.txt
 python agent.py
 ```
 
-On Debian or Ubuntu, voice also needs `sudo apt install libportaudio2 espeak-ng`. For typing only, skip `requirements-voice.txt`.
+**Voice (optional):** `pip install -r requirements-voice.txt`, then use voice once while online so the speech model downloads. On Debian or Ubuntu also run `sudo apt install libportaudio2 espeak-ng`. Speech is turned into text on your computer by Whisper, a speech-recognition model. It only writes down words and doesn't decide anything. Skip this step if you only want to type.
 
-**Ansible on Windows** runs through WSL, because Ansible doesn't support Windows as a control node. Install Ansible inside your default WSL distribution. Ansible ignores an `ansible.cfg` in a world-writable folder, which `/mnt/c/...` often is, so keep projects in the WSL home folder or set `ANSIBLE_CONFIG`.
+**Ansible on Windows** runs through WSL, so install Ansible in your default WSL distribution. Ansible ignores an `ansible.cfg` in a world-writable folder, which `/mnt/c/...` often is.
 
 ## Use
 
-| Do this | To |
-|---|---|
-| Type and press Enter | Give an instruction |
-| Press Enter on an empty line, speak, press Enter | Talk |
-| `python agent.py --speak` | Hear replies and reminders |
-| `python agent.py "show stopped services"` | Run one instruction and exit |
-| Ctrl+C | Stop the current command |
-
-Examples:
-
-- Show the five processes using the most memory
-- Ping all hosts in hosts.ini with Ansible
-- Run site.yml in check mode on the staging group
-- Remind me every day at 9 to check the backups
-- Add a change review tomorrow 3 to 4 pm and remind me 10 minutes before
-
-## Variables in a prompt
-
-Put `{{name}}` anywhere in an instruction and the agent asks for the value before it starts. `{{name=value}}` sets a default.
-
 ```
-> Restart {{service=nginx}} on {{host}} and show its status
-  service [nginx]:
-  host [Enter = leave as is]: web01
+> restart nginx on web01                       matches a phrase
+> restart-service service=nginx host=web01     by task name
+> restart {{service=nginx}} on {{host}}        asks for each value
+> remind me to check backups every day at 9 am
+> tasks                                        lists everything you can say
 ```
 
-Values are remembered until you quit, so next time `{{host}}` offers `web01`. Pressing Enter with no default leaves `{{host}}` as written, which is what you want when describing a task to save. By voice, just say the value: "restart nginx on web01".
+Press Enter on an empty line to talk, and Enter again to stop. `python agent.py restart nginx on web01` runs one instruction and exits. `--speak` reads results aloud. `help` lists the built-in commands.
 
-## Tasks with variables
+## Define a task
 
-A task is a saved list of actions with variables you fill in each time. Create one in any of three ways:
-
-- **Say or type it:** "Create a task called restart-service that takes a host and a service name, restarts it with Ansible, then checks that it is running"
-- **Step by step:** type `/new`
-- **Write the file:** add a `.yml` file to `.deskagent/tasks` in your home folder. The file name is the task name.
+Type `new task` to answer questions, or add a `.yml` file to `my-tasks`. The file name is the task name. Changes apply straight away.
 
 ```yaml
-description: Restart a service on a host, then check it
+description: Restart a Linux service with Ansible
+phrases:
+  - restart {{service}} on {{host}}
 variables:
-  host:
-    description: Inventory host or group     # no default, so it is always asked for
   service:
-    default: nginx
-    choices: [nginx, postgresql]
+    choices: [nginx, postgresql, docker]
+  host:
+    description: Inventory host or group      # no default, so it is asked for if missing
+  inventory:
+    default: hosts.ini
 steps:
   - action: ansible
     program: ansible
-    args: ["{{host}}", -i, hosts.ini, -b, -m, service, -a, "name={{service}} state=restarted"]
-    timeout: 120
-  - action: agent
-    instruction: Check that {{service}} is running on {{host}} and add a to-do if it is not
+    args: ["{{host}}", -i, "{{inventory}}", -b, -m, service, -a, "name={{service}} state=restarted"]
 ```
 
-Run it by voice or text ("restart nginx on web01"), or directly:
+**Phrases** must match the whole instruction. Capitals and punctuation don't matter. If two fit, the one with more fixed words wins.
 
-```
-/run restart-service host=web01
-python agent.py --run restart-service host=web01
-```
+**Variables** can have `description`, `default`, `choices` and `pattern` (a regular expression). Use `choices` for anything you say aloud: "Web 01" then becomes `web01`, and a misheard name is refused.
 
 | Action | Needs | Does |
 |---|---|---|
@@ -97,51 +70,31 @@ python agent.py --run restart-service host=web01
 | `shell` | `command` | Runs bash (Linux and macOS) |
 | `ansible` | `program`, `args` | Runs an Ansible program |
 | `open` | `target` | Opens an app, file or URL |
-| `agent` | `instruction` | Lets Claude work it out, using the earlier steps' output |
+| `reminder` | `title`, `when` | Sets a reminder, e.g. `when: in 30 minutes` |
+| `todo` | `title` | Adds a to-do |
 
-Any step can also have `cwd`, `timeout` (seconds) and `continue_on_error: true`. Otherwise the task stops at the first failure. Variables can have `description`, `default`, `choices` and `pattern` (a regular expression).
+Command steps can have `cwd` and `timeout` (seconds, none by default). Any step can have `continue_on_error: true`. Otherwise the task stops at the first failure.
 
-- You see the whole plan with the real values and approve it once. Commands that an `agent` step comes up with are still approved one by one.
-- In `shell` and `powershell`, write `"{{name}}"` in double quotes. Single quotes stop it being filled in. Values arrive as environment variables, so they can't run as code.
-- In `ansible` args the value is inserted as text. Set `choices` or `pattern` on values that go into `-a` or `-e`, because Ansible interprets those.
-- Don't use variables for passwords: values are shown and logged.
-- `--run` works without an API key if the task has no `agent` steps. It still asks for approval unless you chose "always" for the same values.
+- In `powershell` and `shell`, write `"{{name}}"` in double quotes. Single quotes stop it being filled in. Values arrive as environment variables, so they can't run as code.
+- In `ansible` args the value is inserted as text. Set `choices` or `pattern` on values used in `-a` or `-e`, because Ansible interprets those.
+- Don't use variables for passwords. Values are shown and logged.
 
-`/tasks` lists tasks and `/show NAME` prints one. To delete a task, delete its file.
+## Approval
 
-## Approvals
-
-The exact command is shown before it runs. Approval is typed even when you gave the instruction by voice.
-
-- `y` runs it once
-- `a` runs it and always allows that exact command in that folder
-- Enter cancels
-- Anything else cancels and is sent back as a correction, such as "use staging instead"
-
-"Always" covers the command text, not what it does: an allowed `ansible-playbook site.yml` still runs if `site.yml` changes later. Remove entries by editing `always_allow.json`.
+Before a task runs you see every step with its real values: `y` runs it, `a` always allows that task with exactly those values, and Enter cancels. For harmless tasks add `confirm: false` to the file and it runs without asking. "Always" doesn't notice if a script or playbook the task calls changes later.
 
 ## Good to know
 
-- Commands run with your own permissions. Start the agent from a normal terminal, not an administrator one, unless a task needs it.
-- Your instructions and command output go to the Claude API. Don't print secrets. Audio is transcribed on your computer and isn't uploaded.
-- Commands can't prompt for input, so `--ask-pass`, `--ask-become-pass` and interactive `sudo` fail. Use SSH keys or a vault password file.
-- Reminders appear only while the agent is open. Missed ones appear the next time it starts.
-- The calendar is local. Say "export my calendar" for an `.ics` file that Outlook, Google Calendar or Apple Calendar can import. There is no live sync.
-- Data, the approval list and a log of every decision (`audit.jsonl`) are in `.deskagent` in your home folder.
+- Tasks run with your permissions. Restarting Windows services needs an administrator terminal.
+- Reminders appear only while the agent is open. Missed ones appear at the next start.
+- The calendar is local. `export calendar` writes an `.ics` file that other calendars can import.
+- Reminders, "always" choices (`always_allow.json`) and the log (`audit.jsonl`) are in `.deskagent` in your home folder.
 
-## Settings (environment variables)
-
-| Name | Default | Purpose |
+| Setting (environment variable) | Default | Purpose |
 |---|---|---|
-| `DESKAGENT_MODEL` | `claude-opus-5-6` | Claude model |
-| `DESKAGENT_WHISPER` | `small` | Speech model: `base` is faster, `medium` is more accurate |
-| `DESKAGENT_LANGUAGE` | detected | Speech language, such as `en` or `hi` |
+| `DESKAGENT_TASKS` | `my-tasks` beside `agent.py` | Task folder |
 | `DESKAGENT_HOME` | `~/.deskagent` | Data folder |
+| `DESKAGENT_WHISPER` | `small` | Speech model: `base` is faster, `medium` more accurate |
+| `DESKAGENT_LANGUAGE` | detected | Speech language, such as `en` |
 
-## Test
-
-`pip install pytest`, then `python -m pytest test_agent.py`. No API key or microphone is needed.
-
-## Add a tool
-
-Add an entry in `tool_definitions()` and a matching `do_<name>` method on `Tools`. Call `self.approver.check(...)` first if it changes anything.
+Test with `pip install pytest`, then `python -m pytest test_agent.py`.

@@ -1,5 +1,6 @@
-"""Saved tasks: a name, variables and an ordered list of actions, one YAML file each."""
+"""Predefined tasks: phrases, variables and an ordered list of actions, one YAML file each."""
 import re
+import shlex
 
 import yaml
 
@@ -8,9 +9,12 @@ ACTIONS = {  # action -> fields it must have
     "shell": ["command"],
     "ansible": ["program", "args"],
     "open": ["target"],
-    "agent": ["instruction"],
+    "reminder": ["title", "when"],
+    "todo": ["title"],
 }
-STEP_FIELDS = {"action", "command", "program", "args", "target", "instruction",
+ANSIBLE_PROGRAMS = ["ansible", "ansible-playbook", "ansible-inventory",
+                    "ansible-galaxy", "ansible-doc", "ansible-lint", "ansible-config"]
+STEP_FIELDS = {"action", "command", "program", "args", "target", "title", "when",
                "cwd", "timeout", "continue_on_error"}
 VARIABLE_FIELDS = {"description", "default", "choices", "pattern"}
 NAME = re.compile(r"[a-z0-9][a-z0-9_-]{0,59}")
@@ -30,7 +34,7 @@ def validate(task):
     """Return a cleaned copy of the task, or raise TaskError saying what to fix."""
     if not isinstance(task, dict):
         raise TaskError("A task must have a name, variables and steps.")
-    unknown = set(task) - {"name", "description", "variables", "steps"}
+    unknown = set(task) - {"name", "description", "phrases", "variables", "confirm", "steps"}
     if unknown:
         raise TaskError(f"Unknown task field: {', '.join(sorted(map(str, unknown)))}")
     name = slug(task.get("name", ""))
@@ -66,6 +70,21 @@ def validate(task):
             check_value(var, spec, spec["default"])
         variables[var] = spec
 
+    phrases = task.get("phrases") or []
+    if not isinstance(phrases, list) or not all(isinstance(p, str) and p.strip() for p in phrases):
+        raise TaskError("phrases must be a list of text.")
+    for phrase in phrases:
+        used = PLACEHOLDER.findall(phrase)
+        if set(used) - set(variables):
+            raise TaskError(f"The phrase {phrase!r} uses a name that is not in variables.")
+        if len(used) != len(set(used)):
+            raise TaskError(f"The phrase {phrase!r} uses the same variable twice.")
+        if not words_of(PLACEHOLDER.sub(" ", phrase)):
+            raise TaskError(f"The phrase {phrase!r} needs at least one fixed word.")
+    confirm = task.get("confirm", True)
+    if not isinstance(confirm, bool):
+        raise TaskError("confirm must be true or false.")
+
     if not isinstance(task.get("steps"), list) or not task["steps"]:
         raise TaskError("The task needs at least one step.")
     steps = []
@@ -82,8 +101,10 @@ def validate(task):
         if action == "ansible":
             if not isinstance(step["args"], list):
                 raise TaskError(f"Step {i}: args must be a list.")
+            if step["program"] not in ANSIBLE_PROGRAMS:
+                raise TaskError(f"Step {i}: program must be one of {', '.join(ANSIBLE_PROGRAMS)}")
             step["args"] = [str(a) for a in step["args"]]
-        for field in ("command", "target", "instruction", "cwd"):
+        for field in ("command", "target", "title", "when", "cwd"):
             if field in step and not isinstance(step[field], str):
                 raise TaskError(f"Step {i}: {field} must be text.")
             for used in PLACEHOLDER.findall(step.get(field, "")):
@@ -93,7 +114,57 @@ def validate(task):
             raise TaskError(f"Step {i}: timeout must be a whole number of seconds.")
         steps.append(step)
     return {"name": name, "description": str(task.get("description") or ""),
-            "variables": variables, "steps": steps}
+            "phrases": phrases, "variables": variables, "confirm": confirm, "steps": steps}
+
+
+def words_of(text):
+    return re.findall(r"\w+", text.lower())
+
+
+def match(tasks, line):
+    """Find the task whose phrase fits the whole line. Returns (task, values) or None.
+
+    Case, punctuation and extra spaces don't matter. If several phrases fit, the one
+    with the most fixed words wins.
+    """
+    best = None
+    for task in tasks:
+        for phrase in task["phrases"]:
+            parts, names = [], []
+            for piece in re.split(r"(\{\{\s*\w+\s*\}\})", phrase):
+                m = PLACEHOLDER.fullmatch(piece)
+                if m:
+                    names.append(m[1])
+                    parts.append(r"(\S.*?)")
+                else:
+                    parts += [re.escape(w) for w in words_of(piece)]
+            found = re.fullmatch(r"\W*" + r"[\s,.:;!?-]+".join(parts) + r"[\s.,!?]*", line, re.I | re.S)
+            if not found:
+                continue
+            values = {}
+            for name, value in zip(names, found.groups()):
+                value = value.strip(" ,\"")
+                choices = task["variables"][name].get("choices")
+                if choices:  # "Web 01" means web01
+                    by_letters = {re.sub(r"\W", "", c.lower()): c for c in choices}
+                    value = by_letters.get(re.sub(r"\W", "", value.lower()))
+                values[name] = value
+            if None in values.values():
+                continue
+            score = len(parts) - len(names)
+            if best is None or score > best[0]:
+                best = (score, task, values)
+    return best and best[1:]
+
+
+def vocabulary(tasks):
+    """Words that help speech recognition spell your phrases and names correctly."""
+    words = []
+    for t in tasks:
+        words += [PLACEHOLDER.sub("", p) for p in t["phrases"]]
+        for spec in t["variables"].values():
+            words += spec.get("choices", [])
+    return ", ".join(" ".join(w.split()) for w in dict.fromkeys(words))[:600] or None
 
 
 def check_value(var, spec, value):
@@ -199,25 +270,29 @@ class TaskStore:
         path.write_text(to_yaml(task), encoding="utf-8")
         return path
 
-    def summaries(self):
-        out = []
+    def all(self):
+        """Return (tasks, error messages)."""
+        found, errors = [], []
         for path in sorted(self.folder.glob("*.yml")):
             try:
-                t = self.load(path.stem)
-                out.append({"name": t["name"], "description": t["description"],
-                            "variables": t["variables"],
-                            "actions": [s["action"] for s in t["steps"]]})
+                found.append(self.load(path.stem))
             except TaskError as e:
-                out.append({"name": path.stem, "error": str(e)})
-        return out
+                errors.append(f"{path.name}: {e}")
+        return found, errors
+
 
 
 def wizard(ask=input):
     """Ask for a task's name, variables and actions in the terminal."""
     task = {"name": ask("Task name: "), "description": ask("What does it do? "),
-            "variables": {}, "steps": []}
+            "phrases": [], "variables": {}, "steps": []}
+    print("\nPhrases you will say or type, e.g. restart {{service}} on {{host}}. Leave empty to finish.")
+    while phrase := ask("  Phrase: ").strip():
+        task["phrases"].append(phrase)
+    names = list(dict.fromkeys(n for p in task["phrases"] for n in PLACEHOLDER.findall(p)))
     print("\nVariables. Leave the name empty when you have them all.")
-    while var := ask("  Variable name: ").strip():
+    while var := (names.pop(0) if names else ask("  Another variable name: ").strip()):
+        print(f"  {var}")
         spec = {}
         if default := ask("    Default value (Enter = always ask): ").strip():
             spec["default"] = default
@@ -225,7 +300,6 @@ def wizard(ask=input):
             spec["choices"] = [c.strip() for c in choices.split(",") if c.strip()]
         task["variables"][var] = spec
     print("\nActions, in order. Use {{name}} to insert a variable. Leave empty to finish.")
-    import shlex
     while action := ask(f"  Action {len(task['steps']) + 1} ({', '.join(ACTIONS)}): ").strip().lower():
         if action not in ACTIONS:
             print("    Pick one from the list.")
@@ -239,7 +313,7 @@ def wizard(ask=input):
                 continue
             step["program"], step["args"] = (words or [""])[0], words[1:]
         else:
-            field = ACTIONS[action][0]
-            step[field] = ask(f"    {field.capitalize()}: ")
+            for field in ACTIONS[action]:
+                step[field] = ask(f"    {field.capitalize()}: ")
         task["steps"].append(step)
     return task
